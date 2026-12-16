@@ -78,12 +78,12 @@ from = "bucket"
 prefix = "apt"
 suite = "stable"
 component = "main"
-history = "bucket"
+history = "github"
 
 [repositories.rpm]
 from = "bucket"
 prefix = "rpm"
-history = "bucket"
+history = "github"
 
 [github]
 tag = "v{version}"

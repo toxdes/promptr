@@ -63,8 +63,8 @@ def main():
     assert package["appimage"]["binary"] == "/usr/bin/promptr"
     assert package["appimage"]["icon"] == "/usr/share/icons/hicolor/scalable/apps/promptr.svg"
     assert package["appimage"]["desktop"] == "/usr/share/applications/com.toxdes.promptr.desktop"
-    assert configuration["repositories"]["apt"]["history"] == "bucket"
-    assert configuration["repositories"]["rpm"]["history"] == "bucket"
+    assert configuration["repositories"]["apt"]["history"] == "github"
+    assert configuration["repositories"]["rpm"]["history"] == "github"
     assert set(configuration["github"]["artifacts"]) == {"deb", "rpm", "archive", "appimage"}
 
     dockerfile = (root / "Dockerfile").read_text()
