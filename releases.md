@@ -102,8 +102,8 @@ User-facing APT and DNF repository setup is documented in `README.md`.
 
 ## APT and RPM history
 
-Keep APT and RPM history in the bucket until the original packages are
-verified on GitHub. Check both redirects before switching to GitHub history.
+APT and RPM use GitHub release assets for earlier versions. Keep the original
+assets and both redirects available.
 
 ```text
 https://packages.toxdes.com/apt/pool/gh/promptr/<tag>/<file>
