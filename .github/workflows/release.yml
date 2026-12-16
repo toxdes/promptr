@@ -1,0 +1,231 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && github.run_id || 'release' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: Check release tag
+    if: github.event.deleted != true
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate release
+        run: python3 .github/scripts/release_validate.py validate
+
+  build:
+    name: Build unsigned packages
+    needs: guard
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.13'
+
+      - name: Check configuration
+        run: uvx yesb@0.3.2 check
+
+      - name: Build packages and downloads without secrets
+        run: uvx yesb@0.3.2 build
+
+      - name: Lint unsigned packages during manual validation
+        if: github.event_name == 'workflow_dispatch'
+        run: uvx yesb@0.3.2 lint
+
+      - name: Verify build checksums
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS
+
+      - name: Upload unsigned build for publication
+        if: github.event_name == 'push'
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: promptr-build-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  release:
+    name: Sign and publish release
+    needs: build
+    if: github.event_name == 'push' && github.event.deleted != true
+    runs-on: ubuntu-24.04
+    environment: ci-approval
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.13'
+
+      - name: Download unsigned build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: dist
+          merge-multiple: true
+
+      - name: Check release configuration
+        run: uvx yesb@0.3.2 check
+
+      - name: Verify downloaded build checksums
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS
+
+      - name: Sign RPMs, lint and refresh checksums
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
+          GPG_KEY_ID: ${{ secrets.RPM_GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.RPM_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          : "${GPG_PRIVATE_KEY:?Missing RPM private key}"
+          : "${GPG_KEY_ID:?Missing RPM signing key ID}"
+          : "${GPG_PASSPHRASE:?Missing RPM passphrase}"
+
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          unset GPG_PRIVATE_KEY
+
+          uvx --from yesb@0.3.2 python .github/scripts/sign_release.py
+
+          unset GPG_PASSPHRASE
+          uvx yesb@0.3.2 lint
+
+      - name: Verify signed release checksums
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS
+
+      - name: Publish GitHub release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uvx yesb@0.3.2 publish github
+
+      - name: Publish direct downloads
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: ${{ secrets.AWS_ENDPOINT_URL }}
+          AWS_BUCKET: ${{ secrets.AWS_BUCKET }}
+        run: uvx yesb@0.3.2 publish bucket
+
+      - name: Publish APT repository
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: ${{ secrets.AWS_ENDPOINT_URL }}
+          AWS_BUCKET: ${{ secrets.AWS_BUCKET }}
+          GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          GPG_KEY_ID: ${{ secrets.APT_GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          : "${GPG_PRIVATE_KEY:?Missing APT private key}"
+          : "${GPG_KEY_ID:?Missing APT signing key ID}"
+          : "${GPG_PASSPHRASE:?Missing APT passphrase}"
+
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          unset GPG_PRIVATE_KEY
+
+          uvx yesb@0.3.2 publish apt
+
+      - name: Publish RPM repository
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: ${{ secrets.AWS_ENDPOINT_URL }}
+          AWS_BUCKET: ${{ secrets.AWS_BUCKET }}
+          GPG_PRIVATE_KEY: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
+          GPG_KEY_ID: ${{ secrets.RPM_GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.RPM_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          : "${GPG_PRIVATE_KEY:?Missing RPM private key}"
+          : "${GPG_KEY_ID:?Missing RPM signing key ID}"
+          : "${GPG_PASSPHRASE:?Missing RPM passphrase}"
+
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          unset GPG_PRIVATE_KEY
+
+          uvx yesb@0.3.2 publish rpm
+
+      - name: Publish AUR packages
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          GIT_GPG_PRIVATE_KEY: ${{ secrets.GIT_GPG_PRIVATE_KEY }}
+          GIT_GPG_KEY_ID: ${{ secrets.GIT_GPG_KEY_ID }}
+          GIT_GPG_PASSPHRASE: ${{ secrets.GIT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${AUR_SSH_PRIVATE_KEY:?Missing AUR SSH key}"
+          : "${GIT_GPG_PRIVATE_KEY:?Missing Git signing key}"
+          : "${GIT_GPG_KEY_ID:?Missing Git signing key ID}"
+          : "${GIT_GPG_PASSPHRASE:?Missing Git signing passphrase}"
+          [[ "$GIT_GPG_KEY_ID" =~ ^[A-Fa-f0-9]{40}$ ]]
+
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$GNUPGHOME/identity"
+          unset AUR_SSH_PRIVATE_KEY
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i $GNUPGHOME/identity -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$GITHUB_WORKSPACE/.github/release_known_hosts"
+
+          printf '%s\n' "$GIT_GPG_PRIVATE_KEY" | gpg --batch --import
+          unset GIT_GPG_PRIVATE_KEY
+          # Unlock only the selected signing key in this temporary agent.
+          printf '%s\n' "$GIT_GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback \
+            --passphrase-fd 0 --local-user "${GIT_GPG_KEY_ID}!" \
+            --detach-sign --output "$GNUPGHOME/check.sig" VERSION
+          unset GIT_GPG_PASSPHRASE
+
+          export GIT_CONFIG_GLOBAL="$GNUPGHOME/gitconfig"
+          git config --global user.name toxdes
+          git config --global user.email hi@toxdes.com
+          git config --global user.signingkey "${GIT_GPG_KEY_ID}!"
+          git config --global commit.gpgsign true
+          umask 022
+          uvx yesb@0.3.2 publish aur

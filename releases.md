@@ -2,14 +2,17 @@
 
 ## Building packages
 
-Build `.deb`, `.rpm`, `.tar.gz`, `.AppImage`, and a PKGBUILD for both Linux architectures
-with Docker:
+Use the yesb version pinned in `release.toml` with Python 3.11+ and Docker
+with `buildx`:
 
 ```sh
-./yesb/build_all.py
+uvx yesb@0.3.2 check
+uvx yesb@0.3.2 build
+uvx yesb@0.3.2 lint
 ```
 
-Requires Docker with `buildx`. Output in `dist/`:
+`yesb build` compiles the GTK app and both provider plugins for Linux amd64
+and arm64, then writes packages and downloads to `dist/`:
 
 ```
 dist/
@@ -17,220 +20,117 @@ dist/
   promptr_x.y.z_arm64.deb
   promptr-x.y.z-1.x86_64.rpm
   promptr-x.y.z-1.aarch64.rpm
-  promptr-x.y.z-amd64.AppImage
-  promptr-x.y.z-arm64.AppImage
-  promptr_x.y.z_amd64.tar.gz
-  promptr_x.y.z_arm64.tar.gz
+  promptr_x.y.z_linux_amd64.tar.gz
+  promptr_x.y.z_linux_arm64.tar.gz
+  promptr-x.y.z-x86_64.AppImage
+  promptr-x.y.z-aarch64.AppImage
   SHA256SUMS
-  PKGBUILD
 ```
 
-## Release workflow
+Each file also has a `.sha256` sidecar. `yesb` reads the AUR recipes
+from `PKGBUILD.source` and `PKGBUILD`; it does not copy them into `dist/`.
+
+For signed RPMs locally, export the RPM signing key variables described below
+before both `build` and `lint`. Inspect and test each repository separately
+with its own signing environment:
+
+```sh
+uvx yesb@0.3.2 --env apt.env serve apt
+uvx yesb@0.3.2 --env rpm.env serve rpm
+```
+
+Both commands print container commands for an install test. Pass `--port` if
+port 8080 is already in use.
+
+## GitHub release workflow
+
+The workflow in `.github/workflows/release.yml` runs on pushed `v*` tags. A
+manual `workflow_dispatch` runs only the read-only build and validation path.
 
 1. On `release/vX.Y.Z`, update `VERSION`, the AUR recipes, and `CHANGELOG.md`.
-2. Build with `./yesb/build_all.py` and verify the packages and checksums.
+2. Run the pinned `yesb check`, `build`, and `lint` commands above and verify
+   the packages and checksums.
 3. Merge the release PR and push a signed `vX.Y.Z` tag on the merged commit.
-4. Publish the APT, RPM, and AUR packages with their respective Yesb publishers.
-5. Run `./yesb/release_direct.py --env <path-to-env-file>` to publish the packages
-   and per-file checksums to the R2 `releases/` prefix. Update the download links
-   in the release PR when bumping the version.
+4. The guard job rejects tags that are not stable `vX.Y.Z`, do not match
+   `VERSION`, or do not point to a commit on `main`.
+5. The `build` job compiles unsigned binaries and packages without repository
+   secrets and uploads them. The protected `release` job in the `ci-approval`
+   environment downloads and verifies them, signs the RPMs with the RPM key,
+   lints, and refreshes and verifies checksums before publishing.
+6. Publication uploads GitHub release assets, direct downloads and per-file
+   checksums, signed APT and RPM repositories, and the AUR recipes in that
+   order.
 
-## Publishing to the apt repository
+Manual validation checks `VERSION`, runs `yesb check`, builds unsigned
+packages, lints them, and verifies `SHA256SUMS`. It uses no secrets and
+uploads or publishes nothing.
 
-promptr is distributed via a self-hosted repository at
-`https://packages.toxdes.com/apt`.
+### Secrets
 
-### Prerequisites
+Protect the `ci-approval` environment with required reviewers and store these
+environment secrets there. The workflow uses the automatic `github.token`
+for GitHub releases; no PAT secret is
+needed.
 
-- [uv](https://docs.astral.sh/uv/) (dependencies are declared inline in the
-  script)
-- `gpg` for repository signing
-- Docker; `[deb].helper_image` pins the Debian repository helper in `release.toml`
+| Secret | Used by |
+| --- | --- |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL`, `AWS_BUCKET` | bucket downloads, APT repository, RPM repository |
+| `APT_GPG_PRIVATE_KEY`, `APT_GPG_KEY_ID`, `APT_GPG_PASSPHRASE` | APT repository signing |
+| `RPM_GPG_PRIVATE_KEY`, `RPM_GPG_KEY_ID`, `RPM_GPG_PASSPHRASE` | RPM signing, lint and RPM repository signing |
+| `AUR_SSH_PRIVATE_KEY` | AUR SSH authentication |
+| `GIT_GPG_PRIVATE_KEY`, `GIT_GPG_KEY_ID`, `GIT_GPG_PASSPHRASE` | signed AUR commits |
 
-Package inspection and index generation run in the helper. Signing keys, GPG
-prompts and uploads stay on the host; no host Debian tools are required.
+The legacy storage is Cloudflare R2 through `AWS_ENDPOINT_URL`, so
+`AWS_REGION` stays unset. Each publisher step imports only its own identity
+into a temporary `GNUPGHOME`; the recipe SSH and Git commit signing identities
+are separate from both repository keys. Set the repository secrets with
+`gh secret set NAME --env ci-approval < FILE`.
 
-Install uv:
+### Local publishing
 
-```sh
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-### Environment
-
-| Variable | Purpose |
-|---|---|
-| `AWS_ACCESS_KEY_ID` | Cloudflare R2 access key |
-| `AWS_SECRET_ACCESS_KEY` | Cloudflare R2 secret key |
-| `AWS_ENDPOINT_URL` | R2 endpoint (`https://<accountid>.r2.cloudflarestorage.com`) |
-| `AWS_BUCKET` | R2 bucket name |
-| `GPG_KEY_ID` | GPG key ID for repository signing |
-| `GPG_PASSPHRASE` | GPG key passphrase (only needed if the key has one) |
-
-### Publishing
-
-Build the apt repository, sign the metadata, and upload to R2:
-
-```sh
-./yesb/release_apt.py
-```
-
-Test locally first:
+`yesb plan` and `yesb publish` need a target or `--all`. Pass an environment
+file with the credentials for that target so the APT, RPM, and AUR identities
+stay separate:
 
 ```sh
-./yesb/release_apt.py --dry-run    # build repo, skip upload
-./yesb/release_apt.py --serve      # build and serve via HTTP (port 8080)
+uvx yesb@0.3.2 --env apt.env plan apt
+uvx yesb@0.3.2 --env apt.env publish apt
 ```
 
-With `--serve`, test the repo in a container:
+Publish targets in dependency order (`github`, `bucket`, `apt`, `rpm`, `aur`).
+User-facing APT and DNF repository setup is documented in `README.md`.
 
-```sh
-docker run --network=host --rm -it debian:bookworm bash
-# Inside the container:
-echo 'deb [trusted=yes] http://localhost:8080/apt stable main' \
-  > /etc/apt/sources.list.d/promptr.list
-apt update && apt install promptr
+## APT and RPM history
+
+Keep APT and RPM history in the bucket until the original packages are
+verified on GitHub. Check both redirects before switching to GitHub history.
+
+```text
+https://packages.toxdes.com/apt/pool/gh/promptr/<tag>/<file>
+  -> https://github.com/toxdes/promptr/releases/download/<tag>/<file>
+
+https://packages.toxdes.com/rpm/gh/promptr/<tag>/<file>
+  -> https://github.com/toxdes/promptr/releases/download/<tag>/<file>
 ```
 
-### User-facing setup (apt)
+The `<repo>` segment is the GitHub repository name (`promptr`). Keep legacy
+`gh/<tag>/<file>` redirects while entries indexed by earlier yesb versions
+remain in existing repository metadata. New entries use the repository-scoped
+paths above.
 
-Set up the apt repository:
+Direct downloads use the `releases/` prefix. AppImage and archive filenames
+follow yesb's current conventions (`-x86_64.AppImage`, `-aarch64.AppImage`,
+and `_linux_amd64.tar.gz`, `_linux_arm64.tar.gz`); files published under older
+names remain immutable in the bucket.
 
-```sh
-sudo install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://packages.toxdes.com/apt/pubkey.gpg \
-  | sudo tee /etc/apt/keyrings/promptr.asc > /dev/null
-sudo chmod a+r /etc/apt/keyrings/promptr.asc
+### Backfilling legacy releases
 
-sudo tee /etc/apt/sources.list.d/promptr.sources <<'EOF'
-Types: deb
-URIs: https://packages.toxdes.com/apt
-Suites: stable
-Components: main
-Architectures: amd64 arm64
-Signed-By: /etc/apt/keyrings/promptr.asc
-EOF
-
-sudo apt update
-sudo apt install promptr
-```
-
-## Publishing to the RPM repository
-
-promptr is distributed via a self-hosted repository at
-`https://packages.toxdes.com/rpm`.
-
-### Prerequisites
-
-- [uv](https://docs.astral.sh/uv/)
-- `gpg` for repository signing
-- Docker; `[rpm].helper_image` pins the Fedora repository helper in `release.toml`
-
-RPM signing and index tools run in the helper. Its signing adapter uses host GPG
-without exporting private keys or mounting agents. No host RPM tools are required.
-
-### Publishing
-
-Build the RPM repository, sign the metadata, and upload to R2:
-
-```sh
-./yesb/release_rpm.py
-```
-
-Test locally first:
-
-```sh
-./yesb/release_rpm.py --dry-run    # build repo, skip upload
-./yesb/release_rpm.py --serve      # build and serve via HTTP (port 8080)
-```
-
-With `--serve`, test the repo in a container:
-
-```sh
-docker run --network=host --rm -it fedora:latest bash
-# Inside the container:
-tee /etc/yum.repos.d/promptr.repo <<'EOF'
-[promptr]
-baseurl=http://localhost:8080/rpm
-gpgcheck=0
-enabled=1
-EOF
-dnf install promptr
-```
-
-### User-facing setup (rpm)
-
-Set up the DNF repository:
-
-```sh
-sudo rpm --import https://packages.toxdes.com/rpm/pubkey.gpg
-
-sudo tee /etc/yum.repos.d/promptr.repo <<'EOF'
-[promptr]
-name=Promptr
-baseurl=https://packages.toxdes.com/rpm
-gpgcheck=1
-gpgkey=https://packages.toxdes.com/rpm/pubkey.gpg
-enabled=1
-EOF
-
-sudo dnf install promptr
-```
-
-## Publishing to Arch Linux (AUR)
-
-Pushes PKGBUILD and `.SRCINFO` to the configured stable, development and binary
-AUR packages. Docker generates metadata using `[aur].srcinfo_helper_image`;
-Git/SSH and any Git commit signing remain on the host.
-
-```sh
-./yesb/release_aur.py --type source  # tagged stable source
-./yesb/release_aur.py --type git     # development source
-./yesb/release_aur.py --type bin     # binary package
-./yesb/release_aur.py --type all     # all three (default)
-```
-
-Requires an SSH key registered with your AUR account.
-
-## Cloudflare Cache
-
-The domain `packages.toxdes.com` serves R2 via Cloudflare with long cache TTLs.
-After publishing, purge the cache so users get the latest packages:
-
-```sh
-# Check current TTL settings
-./yesb/cf_purge_cache.py --check-ttl
-
-# Set TTLs to 1 year (run once)
-./yesb/cf_purge_cache.py --set-ttl
-
-# Purge cache after publishing
-./yesb/cf_purge_cache.py
-
-# Dry-run (show what would happen)
-./yesb/cf_purge_cache.py --dry-run
-```
-
-All commands load credentials from an env file:
-
-```sh
-./yesb/cf_purge_cache.py --env <path-to-env-file>
-```
-
-### Environment
-
-| Variable | Purpose |
-|---|---|
-| `CF_API_TOKEN` | Cloudflare API token with `Zone.Cache Purge` + `Zone Settings` |
-| `CF_ZONE_ID` | Zone ID for `toxdes.com` |
-| `CF_BROWSER_TTL` | Browser cache TTL in seconds (for `--set-ttl`) |
-| `CF_EDGE_TTL` | Edge cache TTL in seconds (for `--set-ttl`) |
-
-### Token permissions
-
-Create a **Custom API token** at https://dash.cloudflare.com/profile/api-tokens/:
-
-| Permission | Level | Resource |
-|---|---|---|
-| `Zone` → `Cache Purge` | *(only action)* | `toxdes.com` |
-| `Zone` → `Zone Settings` | `Edit` | `toxdes.com` |
+Use the standalone migration tools from a yesb 0.3.2 checkout. Run
+`scripts/migrations/backfill_github.py` with trusted local tags that still
+have legacy `release.toml` manifests and review the dry run before `--apply`.
+Older release tags without that manifest cannot be reconstructed
+automatically. Uploading GitHub assets alone does not create missing APT or
+RPM index entries; use `scripts/migrations/preview_history.py` to inspect
+history and `scripts/migrations/recover_packages.py` for verified legacy
+packages when originals are unavailable. Keep backfilling separate from a new
+version's publish.
