@@ -5,3 +5,9 @@ promptr
 *.d
 .vscode/
 .idea/
+
+.git
+.worktrees
+.env*
+**/*.env
+**/__pycache__
