@@ -1,4 +1,4 @@
-yesb = "0.3.2"
+yesb = "0.3.3"
 
 [project]
 id = "promptr"

@@ -52,7 +52,7 @@ def dockerfile_installs(text):
 def main():
     root = Path(__file__).resolve().parent.parent
     configuration = tomllib.loads((root / "release.toml").read_text())
-    assert configuration["yesb"] == "0.3.2"
+    assert configuration["yesb"] == "0.3.3"
     assert configuration["project"]["license_file"] == "LICENSE"
     assert (root / "LICENSE").is_file()
     package = configuration["packages"]["promptr"]
