@@ -6,9 +6,9 @@ Use the yesb version pinned in `release.toml` with Python 3.11+ and Docker
 with `buildx`:
 
 ```sh
-uvx yesb@0.3.2 check
-uvx yesb@0.3.2 build
-uvx yesb@0.3.2 lint
+uvx yesb@0.3.3 check
+uvx yesb@0.3.3 build
+uvx yesb@0.3.3 lint
 ```
 
 `yesb build` compiles the GTK app and both provider plugins for Linux amd64
@@ -35,8 +35,8 @@ before both `build` and `lint`. Inspect and test each repository separately
 with its own signing environment:
 
 ```sh
-uvx yesb@0.3.2 --env apt.env serve apt
-uvx yesb@0.3.2 --env rpm.env serve rpm
+uvx yesb@0.3.3 --env apt.env serve apt
+uvx yesb@0.3.3 --env rpm.env serve rpm
 ```
 
 Both commands print container commands for an install test. Pass `--port` if
@@ -93,8 +93,8 @@ file with the credentials for that target so the APT, RPM, and AUR identities
 stay separate:
 
 ```sh
-uvx yesb@0.3.2 --env apt.env plan apt
-uvx yesb@0.3.2 --env apt.env publish apt
+uvx yesb@0.3.3 --env apt.env plan apt
+uvx yesb@0.3.3 --env apt.env publish apt
 ```
 
 Publish targets in dependency order (`github`, `bucket`, `apt`, `rpm`, `aur`).
@@ -125,7 +125,7 @@ names remain immutable in the bucket.
 
 ### Backfilling legacy releases
 
-Use the standalone migration tools from a yesb 0.3.2 checkout. Run
+Use the standalone migration tools from a yesb 0.3.3 checkout. Run
 `scripts/migrations/backfill_github.py` with trusted local tags that still
 have legacy `release.toml` manifests and review the dry run before `--apply`.
 Older release tags without that manifest cannot be reconstructed
